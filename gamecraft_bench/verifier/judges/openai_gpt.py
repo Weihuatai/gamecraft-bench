@@ -28,7 +28,7 @@ from . import _common
 from .base import JudgeError, JudgeRequest, JudgeResponse, MultimodalJudge
 
 _MAX_FRAMES = 40
-_MAX_TOKENS = 2048
+_MAX_COMPLETION_TOKENS = 2048
 
 
 def _parse_sse_to_text(raw: str) -> str:
@@ -131,7 +131,7 @@ class OpenAIJudge(MultimodalJudge):
         try:
             resp = client.chat.completions.create(
                 model=self.model,
-                max_tokens=_MAX_TOKENS,
+                max_completion_tokens=_MAX_COMPLETION_TOKENS,
                 messages=[
                     {"role": "system", "content": _common.SYSTEM_INSTRUCTION},
                     {"role": "user", "content": content},
