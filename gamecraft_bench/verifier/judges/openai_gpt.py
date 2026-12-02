@@ -28,7 +28,7 @@ from . import _common
 from .base import JudgeError, JudgeRequest, JudgeResponse, JudgeUsage, MultimodalJudge
 
 _MAX_FRAMES = 40
-_MAX_COMPLETION_TOKENS = 2048
+_MAX_COMPLETION_TOKENS = 4096
 
 
 def _parse_sse(raw: str) -> tuple[str, dict[str, object]]:

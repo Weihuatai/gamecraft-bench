@@ -15,7 +15,7 @@
 #      that maps container paths (/workspace/...) to jobs/manual/<project>/game and ./game-dev.
 #   3. Retries up to 3 times on upstream 5xx/429 errors (mirroring LocalCodex in local_agents.py).
 #   4. Sources .env ONLY for Stage 2 (Verifier) and evaluates the project inside the official
-#      Linux verifier container (gamecraft-verifier-smoke:d64cc5d-max-completion-tokens on colima-gamecraft-bench),
+#      Linux verifier container (gamecraft-verifier-smoke:d64cc5d-judge-usage on colima-gamecraft-bench),
 #      staged at /workspace/game so every official rubric.json build_check works unmodified.
 #   5. Summarizes token usage, wall-clock time, build status, and M/D/V/A rubric scores.
 
@@ -43,7 +43,7 @@ Local environment / experiment options:
   --eval-only                 Skip Codex generation; run verifier on existing --job-name project
   --stub-judge [score]        Use offline StubJudge instead of live API judge (default score: 0.75)
   --docker-context <ctx>      Docker context (default: colima-gamecraft-bench)
-  --docker-image <img:tag>    Verifier image (default: gamecraft-verifier-smoke:d64cc5d-max-completion-tokens)
+  --docker-image <img:tag>    Verifier image (default: gamecraft-verifier-smoke:d64cc5d-judge-usage)
   -h, --help                  Show this help message
 EOF
 }
@@ -63,7 +63,7 @@ STUB_SCORE="0.75"
 CODEX_USE_API=0
 SANDBOX_MODE="danger-full-access"
 DOCKER_CONTEXT="${GAMECRAFT_BENCH_DOCKER_CONTEXT:-colima-gamecraft-bench}"
-DOCKER_IMAGE="${GAMECRAFT_BENCH_DOCKER_IMAGE:-gamecraft-verifier-smoke:d64cc5d-max-completion-tokens}"
+DOCKER_IMAGE="${GAMECRAFT_BENCH_DOCKER_IMAGE:-gamecraft-verifier-smoke:d64cc5d-judge-usage}"
 MAX_RETRIES=3
 RETRY_BACKOFF_SEC=60
 
