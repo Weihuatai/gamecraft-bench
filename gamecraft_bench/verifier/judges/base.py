@@ -16,11 +16,27 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+@dataclass(frozen=True)
+class JudgeUsage:
+    model: str
+    service_tier: str | None
+    input_tokens: int | None
+    cached_input_tokens: int | None
+    uncached_input_tokens: int | None
+    output_tokens: int | None
+    reasoning_tokens: int | None
+    estimated_cost_usd: float | None
+
+
 class JudgeError(RuntimeError):
     """Raised when a judge cannot produce scores (missing key, API
     failure, malformed response, etc.). The verifier records the error
     and treats every requirement in the failed batch as 0 for that demo.
     """
+
+    def __init__(self, *args: object, usage: JudgeUsage | None = None) -> None:
+        super().__init__(*args)
+        self.usage = usage
 
 
 @dataclass(frozen=True)
@@ -45,6 +61,7 @@ class JudgeResponse:
     scores: dict[str, float]                       # rid -> 0..1
     rationales: dict[str, str] = field(default_factory=dict)
     raw: str = ""                                  # raw model output, for the audit log
+    usage: JudgeUsage | None = None
 
 
 class MultimodalJudge(abc.ABC):

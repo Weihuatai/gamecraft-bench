@@ -25,16 +25,16 @@ import os
 from pathlib import Path
 
 from . import _common
-from .base import JudgeError, JudgeRequest, JudgeResponse, MultimodalJudge
+from .base import JudgeError, JudgeRequest, JudgeResponse, JudgeUsage, MultimodalJudge
 
 _MAX_FRAMES = 40
 _MAX_COMPLETION_TOKENS = 2048
 
 
-def _parse_sse_to_text(raw: str) -> str:
-    """Reassemble content from a force-streamed SSE response string."""
-    import json as _json
+def _parse_sse(raw: str) -> tuple[str, dict[str, object]]:
+    """Collect content and any final usage from a force-streamed response."""
     parts: list[str] = []
+    metadata: dict[str, object] = {}
     for line in raw.splitlines():
         line = line.strip()
         if not line.startswith("data:"):
@@ -43,12 +43,83 @@ def _parse_sse_to_text(raw: str) -> str:
         if payload == "[DONE]":
             break
         try:
-            chunk = _json.loads(payload)
-            delta = chunk.get("choices", [{}])[0].get("delta", {})
-            parts.append(delta.get("content") or "")
-        except Exception:
+            chunk = json.loads(payload)
+        except json.JSONDecodeError:
             continue
-    return "".join(parts)
+        if not isinstance(chunk, dict):
+            continue
+        for key in ("model", "service_tier", "usage"):
+            if chunk.get(key) is not None:
+                metadata[key] = chunk[key]
+        choices = chunk.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            delta = choices[0].get("delta")
+            content = delta.get("content") if isinstance(delta, dict) else None
+            if isinstance(content, str):
+                parts.append(content)
+    return "".join(parts), metadata
+
+
+def _response_field(value: object, name: str) -> object:
+    return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+
+
+def _token_count(value: object, name: str) -> int | None:
+    count = _response_field(value, name)
+    return count if type(count) is int and count >= 0 else None
+
+
+def _read_usage(response: object, requested_model: str) -> JudgeUsage | None:
+    usage = _response_field(response, "usage")
+    input_tokens = _token_count(usage, "prompt_tokens")
+    output_tokens = _token_count(usage, "completion_tokens")
+    input_details = _response_field(usage, "prompt_tokens_details")
+    cached_tokens = _token_count(input_details, "cached_tokens")
+    if input_tokens is not None and cached_tokens is not None and cached_tokens > input_tokens:
+        cached_tokens = None
+    uncached_tokens = (
+        input_tokens - cached_tokens
+        if input_tokens is not None and cached_tokens is not None else None
+    )
+    output_details = _response_field(usage, "completion_tokens_details")
+    reasoning_tokens = _token_count(output_details, "reasoning_tokens")
+    if all(count is None for count in (input_tokens, cached_tokens, output_tokens, reasoning_tokens)):
+        return None
+    returned_model = _response_field(response, "model")
+    model = returned_model if isinstance(returned_model, str) and returned_model else requested_model
+    tier = _response_field(response, "service_tier")
+    service_tier = tier if isinstance(tier, str) else None
+
+    estimated_cost = None
+    if (
+        model in {"gpt-5.5", "gpt-5.5-2026-04-23"}
+        and service_tier in {None, "default", "standard"}
+        and input_tokens is not None
+        and uncached_tokens is not None
+        and cached_tokens is not None
+        and output_tokens is not None
+    ):
+        # OpenAI public standard prices per million tokens for GPT-5.5.
+        # Above 272K input tokens, the long-context prices apply to the whole request.
+        if input_tokens > 272_000:
+            input_rate, cached_rate, output_rate = 10.0, 1.0, 45.0
+        else:
+            input_rate, cached_rate, output_rate = 5.0, 0.5, 30.0
+        estimated_cost = round(
+            (uncached_tokens * input_rate + cached_tokens * cached_rate + output_tokens * output_rate)
+            / 1_000_000,
+            9,
+        )
+    return JudgeUsage(
+        model=model,
+        service_tier=service_tier,
+        input_tokens=input_tokens,
+        cached_input_tokens=cached_tokens,
+        uncached_input_tokens=uncached_tokens,
+        output_tokens=output_tokens,
+        reasoning_tokens=reasoning_tokens,
+        estimated_cost_usd=estimated_cost,
+    )
 
 
 def _data_uri(path: Path) -> str:
@@ -142,13 +213,15 @@ class OpenAIJudge(MultimodalJudge):
 
         # Some proxies (e.g. tokenrun.org) force-stream even when stream=False,
         # returning a raw SSE string or a non-SDK object instead of ChatCompletion.
+        usage_source = resp
         try:
             text = (resp.choices[0].message.content or "") if resp.choices else ""
         except AttributeError:
             raw_str = resp if isinstance(resp, str) else getattr(resp, "text", None) or str(resp)
-            text = _parse_sse_to_text(raw_str)
+            text, usage_source = _parse_sse(raw_str)
+        usage = _read_usage(usage_source, self.model)
         try:
             scores, rationales = _common.parse_judge_json(text, request.requirements)
         except ValueError as e:
-            raise JudgeError(f"{e}; raw response: {text[:500]!r}") from e
-        return JudgeResponse(scores=scores, rationales=rationales, raw=text)
+            raise JudgeError(f"{e}; raw response: {text[:500]!r}", usage=usage) from e
+        return JudgeResponse(scores=scores, rationales=rationales, raw=text, usage=usage)

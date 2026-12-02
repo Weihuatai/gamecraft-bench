@@ -19,7 +19,7 @@ End-to-end pipeline for one task:
 
 Returns a structured ``ScoreResult`` plus writes per-demo artifacts
 under ``output_dir`` (``replays/`` mp4s, ``frames/`` png samples,
-``judge_log.json`` audit trail, ``breakdown.json`` summary).
+``judge_log.json`` audit trail, ``judge_usage.json`` usage and ``breakdown.json`` summary).
 
 This module owns the orchestration; subprocess plumbing lives in
 ``replay.py``, judge plumbing lives in ``judges/``. CLI / Harbor wiring
@@ -138,6 +138,7 @@ def score_project(
 
     demo_artifacts: list[DemoArtifacts] = []
     judge_log: list[dict] = []
+    judge_attempts: list[dict] = []
 
     if build_ok:
         # 2. Replay each demo trace.
@@ -209,14 +210,24 @@ def score_project(
                     time.sleep(5 * attempt)
                 try:
                     resp = judge.score(req)
+                except JudgeError as e:
+                    last_exc = e
+                    usage = e.usage
+                else:
                     resp_scores = resp.scores
                     resp_rationales = resp.rationales
                     resp_raw = resp.raw
                     hard_failure = False
                     last_exc = None
+                    usage = resp.usage
+                judge_attempts.append({
+                    "demo_id": art.demo_id,
+                    "attempt": attempt + 1,
+                    "status": "scored" if last_exc is None else "error",
+                    "usage": dataclasses.asdict(usage) if usage is not None else None,
+                })
+                if last_exc is None:
                     break
-                except JudgeError as e:
-                    last_exc = e
             if last_exc is not None:
                 resp_scores = {}
                 resp_rationales = {}
@@ -279,6 +290,7 @@ def score_project(
         errors=errors,
     )
 
+    _write_judge_usage(output_dir, result, judge_attempts)
     _write_artifacts(output_dir, result, judge_log, variables)
     return result
 
@@ -400,6 +412,44 @@ def _sample_frames(
         p for p in out_dir.glob("frame_*.png")
         if p.exists() and p.stat().st_size > 0
     )
+
+
+def _write_judge_usage(output_dir: Path, result: ScoreResult, attempts: list[dict]) -> None:
+    measured = [item["usage"] for item in attempts if item["usage"] is not None]
+    totals: dict[str, int | float | None] = {}
+    coverage: dict[str, int] = {}
+    for field in (
+        "input_tokens",
+        "cached_input_tokens",
+        "uncached_input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "estimated_cost_usd",
+    ):
+        values = [usage[field] for usage in measured if usage[field] is not None]
+        coverage[field] = len(values)
+        if not values:
+            totals[field] = None
+        elif field == "estimated_cost_usd":
+            totals[field] = round(math.fsum(values), 9)
+        else:
+            totals[field] = sum(values)
+
+    report = {
+        "judge": {"name": result.judge_name, "requested_model": result.judge_model},
+        "attempt_count": len(attempts),
+        "attempts_with_usage": len(measured),
+        "attempts_without_usage": len(attempts) - len(measured),
+        "attempts_with_value": coverage,
+        "recorded_totals": totals,
+        "cost_basis": {
+            "currency": "USD",
+            "pricing": "OpenAI GPT-5.5 standard list price",
+            "source": "https://developers.openai.com/api/docs/models/gpt-5.5",
+        },
+        "attempts": attempts,
+    }
+    (output_dir / "judge_usage.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
 def _write_artifacts(
