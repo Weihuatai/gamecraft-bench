@@ -37,16 +37,29 @@ from harbor.agents.installed.base import (
 from harbor.agents.installed.claude_code import ClaudeCode
 from harbor.agents.installed.codex import Codex
 from harbor.agents.installed.kimi_cli import KimiCli
+from harbor.agents.oracle import OracleAgent
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from harbor.models.agent.name import AgentName
 from harbor.models.trial.paths import EnvironmentPaths
+
+from .local_env import REPLAY_INSTRUCTIONS, REPLAY_PREVIEW_COMMAND
 
 
 _NON_INTERACTIVE_CLAUDE_PROMPT = (
     "Do not use Plan Mode, EnterPlanMode, ExitPlanMode, or AskUserQuestion. "
     "Implement directly and finish the requested files."
 )
+
+
+class LocalOracle(OracleAgent):
+    async def run(
+        self, instruction: str, environment: BaseEnvironment, context: AgentContext
+    ) -> None:
+        await super().run(instruction, environment, context)
+        result = await environment.exec(command=REPLAY_PREVIEW_COMMAND)
+        if result.return_code != 0:
+            raise RuntimeError(f"Oracle preview capture failed: {result.stderr}")
 
 
 class LocalClaudeCode(ClaudeCode):
@@ -76,7 +89,7 @@ class LocalClaudeCode(ClaudeCode):
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
-        escaped_instruction = shlex.quote(instruction)
+        escaped_instruction = shlex.quote(instruction + "\n\n" + REPLAY_INSTRUCTIONS)
 
         env = self._build_claude_env()
         config_dir = env["CLAUDE_CONFIG_DIR"]
@@ -303,6 +316,7 @@ class LocalCodex(Codex):
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
+        instruction += "\n\n" + REPLAY_INSTRUCTIONS
         last_exc: NonZeroAgentExitCodeError | None = None
         for attempt in range(self.MAX_RETRIES):
             if attempt > 0:
@@ -362,6 +376,11 @@ class LocalKimiCli(KimiCli):
 
     def get_version_command(self) -> str | None:
         return 'export PATH="$HOME/.local/bin:$PATH"; kimi --version'
+
+    async def run(
+        self, instruction: str, environment: BaseEnvironment, context: AgentContext
+    ) -> None:
+        await super().run(instruction + "\n\n" + REPLAY_INSTRUCTIONS, environment, context)
 
     @staticmethod
     def _coerce_bool(value: bool | str) -> bool:

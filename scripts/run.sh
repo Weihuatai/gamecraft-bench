@@ -46,8 +46,21 @@ done
 : "${GAMECRAFT_BENCH_JOBS_ROOT:=$REPO_ROOT/../gamecraft-bench-jobs}"
 mkdir -p "$GAMECRAFT_BENCH_JOBS_ROOT"
 
+args=()
+while [ "$#" -gt 0 ]; do
+    if [[ "$1" = --agent=oracle || ( ( "$1" = --agent || "$1" = -a ) && "${2:-}" = oracle ) ]]; then
+        args+=(--agent-import-path gamecraft_bench.local_agents:LocalOracle)
+        if [ "$1" != --agent=oracle ]; then
+            shift
+        fi
+    else
+        args+=("$1")
+    fi
+    shift
+done
+
 exec harbor run \
     --environment-import-path gamecraft_bench.local_env:LocalSubprocessEnvironment \
     --jobs-dir "$GAMECRAFT_BENCH_JOBS_ROOT" \
     ${delete_flag} \
-    "$@"
+    ${args[@]+"${args[@]}"}

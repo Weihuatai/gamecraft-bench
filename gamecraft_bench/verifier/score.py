@@ -7,9 +7,8 @@ End-to-end pipeline for one task:
 2. Run ``build_check.cmd``. ``BUILD = 1`` if it exits 0, else 0.
    When ``BUILD`` is 0 we skip steps 3-5 — the formula multiplies by
    it anyway, the final reward is 0, and we save the work.
-3. For each ``demo_outputs/*.json`` trace, replay it with
-   ``replay_trace`` to produce an mp4. Sample frames at a fixed
-   cadence so the judge has both video + still frames.
+3. Replay every demo and verify that all rendered evidence matches the
+   generator's preview before sending the video and still frames to the judge.
 4. For each demo, call ``judge.score(...)`` once with the full set
    of requirements. Failures are recorded and treated as score 0 for
    every requirement on that demo.
@@ -22,7 +21,7 @@ under ``output_dir`` (``replays/`` mp4s, ``frames/`` png samples,
 ``judge_log.json`` audit trail, ``judge_usage.json`` usage and ``breakdown.json`` summary).
 
 This module owns the orchestration; subprocess plumbing lives in
-``replay.py``, judge plumbing lives in ``judges/``. CLI / Harbor wiring
+``evidence.py``, judge plumbing lives in ``judges/``. CLI / Harbor wiring
 lives in ``cli.py``.
 """
 
@@ -33,15 +32,14 @@ import dataclasses
 import json
 import math
 import operator
-import random
-import shutil
 import subprocess
 import time
 from pathlib import Path
 
+from .evidence import DemoArtifacts, capture_evidence
 from .judges import JudgeError, MultimodalJudge, get_judge
 from .judges.base import JudgeRequest, RequirementSpec
-from .replay import ReplayError, replay_trace
+from .replay import ReplayError
 
 _JUDGE_MAX_ATTEMPTS = 5
 
@@ -58,15 +56,6 @@ class RequirementScore:
     per_demo: dict[str, float]    # demo_id -> 0..1
     aggregated: float             # agg over demos (or 0 if no demos)
     agg: str                      # "max" or "mean"
-
-
-@dataclasses.dataclass(frozen=True)
-class DemoArtifacts:
-    demo_id: str
-    trace_path: Path
-    mp4_path: Path
-    frame_paths: list[Path]
-    duration_seconds: float
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,12 +83,17 @@ def score_project(
     frame_interval_seconds: float = 0.5,
     max_demo_seconds: float | None = None,
     max_demos: int | None = None,
+    replay_reference: Path | None = None,
 ) -> ScoreResult:
     """Score one Godot project. See module docstring for the pipeline."""
     project_dir = Path(project_dir).resolve()
     rubric_path = Path(rubric_path).resolve()
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    if replay_reference is None:
+        replay_reference = project_dir.parent / "verify" / "replay-preview" / "replay_manifest.json"
+    if not replay_reference.is_file():
+        raise ReplayError(f"missing generator replay preview: {replay_reference}; capture it before scoring")
 
     rubric = json.loads(rubric_path.read_text())
     formula: str = rubric["score_formula"]
@@ -141,56 +135,11 @@ def score_project(
     judge_attempts: list[dict] = []
 
     if build_ok:
-        # 2. Replay each demo trace.
-        traces = _list_traces(project_dir)
-        if not traces:
-            errors.append(
-                f"no demo traces found under {project_dir/'demo_outputs'} — "
-                f"all requirement scores will be 0"
-            )
-        elif max_demos > 0 and len(traces) > max_demos:
-            errors.append(
-                f"task ships {len(traces)} demo traces but max_demos={max_demos}; "
-                f"keeping first {max_demos} by name and dropping the rest"
-            )
-            traces = traces[:max_demos]
-
-        for trace_path in traces:
-            demo_id = trace_path.stem
-            demo_dir = output_dir / "demos" / demo_id
-            demo_dir.mkdir(parents=True, exist_ok=True)
-            mp4_path = demo_dir / f"{demo_id}.mp4"
-            log_dir = demo_dir / "logs"
-            try:
-                rr = replay_trace(
-                    project_dir=project_dir,
-                    trace_path=trace_path,
-                    output_mp4=mp4_path,
-                    viewport=viewport,
-                    record_size=record_size,
-                    fps=fps,
-                    log_dir=log_dir,
-                )
-            except ReplayError as e:
-                errors.append(f"replay failed for {demo_id}: {e}")
-                continue
-
-            frames = _sample_frames(
-                mp4_path,
-                demo_dir / "frames",
-                duration_seconds=rr.duration_seconds,
-                interval_seconds=frame_interval_seconds,
-                max_window_seconds=max_demo_seconds,
-                seed=demo_id,
-            )
-
-            demo_artifacts.append(DemoArtifacts(
-                demo_id=demo_id,
-                trace_path=trace_path,
-                mp4_path=mp4_path,
-                frame_paths=frames,
-                duration_seconds=rr.duration_seconds,
-            ))
+        demo_artifacts = capture_evidence(
+            project_dir=project_dir, output_dir=output_dir, fps=fps, viewport=viewport,
+            record_size=record_size, frame_interval_seconds=frame_interval_seconds,
+            max_demo_seconds=max_demo_seconds, max_demos=max_demos, reference=replay_reference,
+        )
 
         # 3. Score each demo: one batched judge call returns scores for
         #    every requirement at once.
@@ -300,13 +249,6 @@ def score_project(
 # ---------------------------------------------------------------------------
 
 
-def _list_traces(project_dir: Path) -> list[Path]:
-    demo_dir = project_dir / "demo_outputs"
-    if not demo_dir.is_dir():
-        return []
-    return sorted(p for p in demo_dir.iterdir() if p.suffix == ".json")
-
-
 _VALID_AGG = ("max", "mean")
 
 
@@ -349,69 +291,6 @@ def _run_build_check(spec: dict, output_dir: Path) -> tuple[bool, str]:
         msg = f"build_check could not run: {e}"
         log_path.write_text(msg)
         return False, msg
-
-
-def _sample_frames(
-    mp4_path: Path,
-    out_dir: Path,
-    *,
-    duration_seconds: float,
-    interval_seconds: float,
-    max_window_seconds: float | None = None,
-    seed: str | None = None,
-) -> list[Path]:
-    """Extract one frame every ``interval_seconds`` of mp4 timeline.
-
-    When ``max_window_seconds`` is set and the recording is longer, samples
-    are drawn from a single contiguous window of that length. Window start
-    is deterministic per ``seed`` (typically demo_id), so re-runs of the
-    same project + trace pull the same frames.
-
-    Returns the list of frame paths in time order. We run a single ffmpeg
-    process and cap it with ``-frames:v`` so the judge gets a stable frame
-    count without launching one decoder per sampled frame.
-    """
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if shutil.which("ffmpeg") is None or duration_seconds <= 0:
-        return []
-
-    window_seconds = duration_seconds
-    start = 0.0
-    if (max_window_seconds is not None
-            and max_window_seconds > 0
-            and duration_seconds > max_window_seconds):
-        slack = duration_seconds - max_window_seconds
-        rng = random.Random(seed) if seed is not None else random.Random()
-        start = rng.uniform(0.0, slack)
-        window_seconds = max_window_seconds
-
-    interval = max(interval_seconds, 0.1)
-    sample_count = max(1, int(math.ceil(window_seconds / interval)))
-    fps_value = 1.0 / interval
-    pattern = out_dir / "frame_%04d.png"
-    # If the recording is shorter than the logical trace window, clone the
-    # final frame so the frame budget remains stable. The frozen tail is
-    # still visible to the judge and should be penalized if it reflects a
-    # broken replay, but the request shape stays predictable.
-    vf = f"tpad=stop_mode=clone:stop_duration={window_seconds:.3f},fps={fps_value:.6f}"
-    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
-    if start > 0:
-        cmd += ["-ss", f"{start:.3f}"]
-    cmd += [
-        "-i", str(mp4_path),
-        "-vf", vf,
-        "-frames:v", str(sample_count),
-        str(pattern),
-    ]
-    try:
-        subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=60)
-    except subprocess.TimeoutExpired:
-        return []
-    return sorted(
-        p for p in out_dir.glob("frame_*.png")
-        if p.exists() and p.stat().st_size > 0
-    )
 
 
 def _write_judge_usage(output_dir: Path, result: ScoreResult, attempts: list[dict]) -> None:

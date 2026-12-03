@@ -29,7 +29,9 @@ import sys
 from pathlib import Path
 
 from .. import config as cfg
+from .evidence import capture_evidence
 from .judges import get_judge
+from .replay import ReplayError
 from .score import ScoreResult, score_project
 
 
@@ -40,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--project", type=Path, required=True,
                         help="Path to the Godot project directory.")
-    parser.add_argument("--rubric", type=Path, required=True,
+    parser.add_argument("--rubric", type=Path,
                         help="Path to the rubric JSON file.")
     parser.add_argument("--output", type=Path, required=True,
                         help="Directory for reward/breakdown/replay artifacts.")
@@ -70,9 +72,37 @@ def main(argv: list[str] | None = None) -> int:
                              "Defaults to the rubric's max_demos, falling back to 10.")
     parser.add_argument("--pass-threshold", type=float, default=0.5,
                         help="Reward >= threshold => exit 0 (default: 0.5).")
+    parser.add_argument("--capture-reference", action="store_true",
+                        help="Capture engine-driven replay evidence in --output without scoring.")
+    parser.add_argument("--replay-reference", type=Path,
+                        help="Generator's replay manifest. Defaults to verify/replay-preview/"
+                             "replay_manifest.json beside the project when scoring.")
     args = parser.parse_args(argv)
+    if not args.capture_reference and args.rubric is None:
+        parser.error("--rubric is required for scoring")
 
     args.output.mkdir(parents=True, exist_ok=True)
+
+    if args.capture_reference:
+        rubric = json.loads(args.rubric.read_text()) if args.rubric is not None else {}
+        max_seconds = args.max_demo_seconds
+        max_demos = args.max_demos
+        if max_seconds is None:
+            max_seconds = float(rubric.get("max_demo_seconds", 20))
+        if max_demos is None:
+            max_demos = int(rubric.get("max_demos", 10))
+        try:
+            capture_evidence(
+                project_dir=args.project, output_dir=args.output, fps=args.fps,
+                viewport=(args.width, args.height), record_size=(args.record_width, args.record_height),
+                frame_interval_seconds=args.frame_interval_seconds,
+                max_demo_seconds=max_seconds, max_demos=max_demos, reference=args.replay_reference,
+            )
+        except ReplayError as exc:
+            print(f"[replay] {exc}", file=sys.stderr, flush=True)
+            return 2
+        print(f"[replay] Reference recorded in {args.output}", flush=True)
+        return 0
 
     judge = get_judge(backend=args.judge, model=args.judge_model)
 
@@ -83,18 +113,23 @@ def main(argv: list[str] | None = None) -> int:
           flush=True)
     print(f"[verifier] godot_bin = {cfg.GODOT_BIN}", flush=True)
 
-    result = score_project(
-        project_dir=args.project,
-        rubric_path=args.rubric,
-        output_dir=args.output,
-        judge=judge,
-        fps=args.fps,
-        viewport=(args.width, args.height),
-        record_size=(args.record_width, args.record_height),
-        frame_interval_seconds=args.frame_interval_seconds,
-        max_demo_seconds=args.max_demo_seconds,
-        max_demos=args.max_demos,
-    )
+    try:
+        result = score_project(
+            project_dir=args.project,
+            rubric_path=args.rubric,
+            output_dir=args.output,
+            judge=judge,
+            fps=args.fps,
+            viewport=(args.width, args.height),
+            record_size=(args.record_width, args.record_height),
+            frame_interval_seconds=args.frame_interval_seconds,
+            max_demo_seconds=args.max_demo_seconds,
+            max_demos=args.max_demos,
+            replay_reference=args.replay_reference,
+        )
+    except ReplayError as exc:
+        print(f"[replay] {exc}", file=sys.stderr, flush=True)
+        return 2
 
     _print_summary(result)
     _write_reward(args.output, result)

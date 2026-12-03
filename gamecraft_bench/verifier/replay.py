@@ -13,7 +13,8 @@ Pipeline per trace:
 6. Tear everything down: graceful stop on ffmpeg (so the mp4 muxes
    correctly), then Godot, then Xvfb.
 
-The result is a deterministic mp4 the judge can score.
+This legacy wall-clock recorder is available for diagnostics. The scored
+pipeline uses engine-driven replay from ``evidence.py``.
 
 This module is intentionally process-driven (Xvfb / xdotool / ffmpeg /
 godot are all subprocesses). It does not try to talk X11 directly.

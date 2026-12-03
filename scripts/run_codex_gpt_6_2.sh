@@ -11,8 +11,8 @@
 #   1. By default, runs local `codex exec` using your logged-in Codex account (explicitly
 #      unsetting OPENAI_API_KEY / CODEX_API_KEY / OPENAI_BASE_URL so generation never bills
 #      the .env API key). Pass --codex-use-api to opt into API-key generation instead.
-#   2. Feeds the verbatim task `instruction.md` plus a minimal, neutral path-mapping header
-#      that maps container paths (/workspace/...) to jobs/manual/<project>/game and ./game-dev.
+#   2. Feeds the verbatim task `instruction.md`, local path mappings, and the shared
+#      replay preview command to the generator.
 #   3. Retries up to 3 times on upstream 5xx/429 errors (mirroring LocalCodex in local_agents.py).
 #   4. Sources .env ONLY for Stage 2 (Verifier) and evaluates the project inside the official
 #      Linux verifier container (gamecraft-verifier-smoke:d64cc5d-judge-usage on colima-gamecraft-bench),
@@ -41,6 +41,8 @@ Local environment / experiment options:
                               (default: danger-full-access so ./game-dev can reach Colima Docker socket)
   --skip-eval                 Run Codex generation only; skip verifier container
   --eval-only                 Skip Codex generation; run verifier on existing --job-name project
+  --replay-reference <file>   Use the original generator preview manifest for this --eval-only job
+  --capture-replay-reference  Record reference evidence offline and exit (for an existing job, use --eval-only)
   --stub-judge [score]        Use offline StubJudge instead of live API judge (default score: 0.75)
   --docker-context <ctx>      Docker context (default: colima-gamecraft-bench)
   --docker-image <img:tag>    Verifier image (default: gamecraft-verifier-smoke:d64cc5d-judge-usage)
@@ -58,6 +60,8 @@ JOB_NAME=""
 DELETE_GAME=0
 SKIP_EVAL=0
 EVAL_ONLY=0
+REPLAY_REFERENCE_OVERRIDE=""
+CAPTURE_REPLAY_REFERENCE=0
 USE_STUB_JUDGE=0
 STUB_SCORE="0.75"
 CODEX_USE_API=0
@@ -131,6 +135,17 @@ while [ "$#" -gt 0 ]; do
         --eval-only)
             EVAL_ONLY=1
             ;;
+        --replay-reference)
+            shift
+            [ "$#" -gt 0 ] || { echo "error: --replay-reference requires a manifest path" >&2; exit 2; }
+            REPLAY_REFERENCE_OVERRIDE="$1"
+            ;;
+        --replay-reference=*)
+            REPLAY_REFERENCE_OVERRIDE="${1#*=}"
+            ;;
+        --capture-replay-reference)
+            CAPTURE_REPLAY_REFERENCE=1
+            ;;
         --stub-judge)
             USE_STUB_JUDGE=1
             if [ "${2:-}" != "" ] && [[ "${2:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
@@ -155,6 +170,11 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
+
+if [ -n "$REPLAY_REFERENCE_OVERRIDE" ] && [ "$EVAL_ONLY" -eq 0 ]; then
+    echo "error: --replay-reference requires --eval-only" >&2
+    exit 2
+fi
 
 # Validate task path
 if [ -z "$TASK_PATH" ]; then
@@ -220,21 +240,25 @@ PROJECT_DIR="$MANUAL_ROOT/$JOB_NAME"
 GAME_DIR="$PROJECT_DIR/game"
 AGENT_DIR="$PROJECT_DIR/agent"
 VERIFIER_DIR="$PROJECT_DIR/verifier"
+REPLAY_REFERENCE_DIR="$PROJECT_DIR/replay_reference"
+REPLAY_PREVIEW_MANIFEST="${REPLAY_REFERENCE_OVERRIDE:-$PROJECT_DIR/verify/replay-preview/replay_manifest.json}"
+REPLAY_IMAGE_ID="$(docker --context "$DOCKER_CONTEXT" image inspect --format '{{.Id}}' "$DOCKER_IMAGE")"
 
 # Use the same context and image for the preflight and commands inside Codex.
 export GAMECRAFT_BENCH_DOCKER_CONTEXT="$DOCKER_CONTEXT"
-export GAMECRAFT_BENCH_DOCKER_IMAGE="$DOCKER_IMAGE"
+export GAMECRAFT_BENCH_DOCKER_IMAGE="$REPLAY_IMAGE_ID"
 if [ "$EVAL_ONLY" -eq 0 ]; then
     "$MANUAL_ROOT/game-dev" doctor
 else
     docker --context "$DOCKER_CONTEXT" info >/dev/null
-    docker --context "$DOCKER_CONTEXT" image inspect "$DOCKER_IMAGE" >/dev/null
 fi
 
 # Preview configured judge from .env inside a subshell (without polluting Stage 1 env)
 EVAL_MODE_DESC="skip"
 if [ "$SKIP_EVAL" -eq 0 ]; then
-    if [ "$USE_STUB_JUDGE" -eq 1 ]; then
+    if [ "$CAPTURE_REPLAY_REFERENCE" -eq 1 ]; then
+        EVAL_MODE_DESC="reference capture (offline)"
+    elif [ "$USE_STUB_JUDGE" -eq 1 ]; then
         EVAL_MODE_DESC="stub ($STUB_SCORE, offline)"
     else
         EVAL_MODE_DESC="$(
@@ -290,10 +314,9 @@ Use the following local paths and commands in place of the container paths in th
 - For custom Godot replay scripts, use \`./game-dev run $JOB_NAME godot --headless --path /work/project/game --script /work/project/verify/replay.gd -- <args>\` with the actual script path and arguments. This uses the prepared offline Colima container and project mount. Use \`grep\` for assertions in that container.
 - The screenshot helper uses Xvfb and the Dummy audio driver. In games that create audio players, skip audio initialization when the display is headless or \`AudioServer.get_driver_name() == "Dummy"\`. This avoids teardown errors during automated checks.
 - Scope restriction: only read/write inside \`./$JOB_NAME/\` and read shared assets/docs under \`../../assets/\` and \`../../tools/\`. Do not access \`../../tasks/\`.
-
----
-
+- Before finishing, rerun the final game and all demo traces with the benchmark's engine replay. Run \`./game-dev run $JOB_NAME env GAMECRAFT_BENCH_REPLAY_IMAGE_ID=$REPLAY_IMAGE_ID python -m gamecraft_bench.verifier --project /work/project/game --output /work/project/verify/replay-preview --capture-reference\` and inspect the captured frames. If you edit the game or traces afterward, replace this preview with a fresh capture before finishing. The verifier scores only after reproducing the final preview. Keep replayed gameplay independent of wall-clock time and seed project-specific random generators deterministically.
 EOF
+        printf '\n---\n\n'
         cat "$TASK_DIR/instruction.md"
     } > "$PROMPT_FILE"
 
@@ -370,6 +393,47 @@ else
     mkdir -p "$AGENT_DIR"
 fi
 
+capture_replay_reference() (
+    if [ -e "$REPLAY_REFERENCE_DIR" ] || [ -L "$REPLAY_REFERENCE_DIR" ]; then
+        echo "error: reference already exists at $REPLAY_REFERENCE_DIR" >&2
+        exit 1
+    fi
+    local stage container_id=""
+    stage="$(mktemp -d /tmp/gamecraft-replay-reference.XXXXXX)"
+    cleanup_reference() {
+        if [ -n "$container_id" ]; then
+            docker --context "$DOCKER_CONTEXT" rm -f "$container_id" >/dev/null 2>&1 || true
+        fi
+        rm -rf "$stage"
+    }
+    trap cleanup_reference EXIT
+    mkdir -p "$stage/input/workspace/game" "$stage/input/tests" "$stage/reference"
+    cp -R "$GAME_DIR/." "$stage/input/workspace/game/"
+    cp "$TASK_DIR/tests/rubric.json" "$stage/input/tests/rubric.json"
+    cp "$REPLAY_PREVIEW_MANIFEST" "$stage/input/tests/preview.json"
+    container_id="$(docker --context "$DOCKER_CONTEXT" create --pull never --init --network none \
+        --env "GAMECRAFT_BENCH_REPLAY_IMAGE_ID=$REPLAY_IMAGE_ID" "$REPLAY_IMAGE_ID" \
+        python -m gamecraft_bench.verifier --project /workspace/game --rubric /tests/rubric.json \
+        --output /logs/replay_reference --capture-reference --replay-reference /tests/preview.json)"
+    docker --context "$DOCKER_CONTEXT" cp "$stage/input/." "$container_id:/"
+    docker --context "$DOCKER_CONTEXT" start -a "$container_id"
+    docker --context "$DOCKER_CONTEXT" cp "$container_id:/logs/replay_reference/." "$stage/reference/"
+    test -f "$stage/reference/replay_manifest.json"
+    mv "$stage/reference" "$REPLAY_REFERENCE_DIR"
+    echo "[replay] Saved reference at $REPLAY_REFERENCE_DIR"
+)
+
+# The final generator preview is mandatory, including when revalidating an old job.
+if [ ! -f "$REPLAY_PREVIEW_MANIFEST" ]; then
+    echo "error: missing generation preview manifest: $REPLAY_PREVIEW_MANIFEST" >&2
+    echo "[replay] Capture the final game from the generator's environment with image $REPLAY_IMAGE_ID." >&2
+    exit 1
+fi
+if [ "$CAPTURE_REPLAY_REFERENCE" -eq 1 ]; then
+    capture_replay_reference
+    exit 0
+fi
+
 # ----------------------------------------------------------------------------
 # Stage 2: Official Verifier inside Linux container (/workspace/game contract)
 # ----------------------------------------------------------------------------
@@ -399,18 +463,21 @@ if [ "$SKIP_EVAL" -eq 0 ]; then
     mkdir -p "$STAGE_DIR/workspace/game" "$STAGE_DIR/tests" "$STAGE_DIR/logs/verifier"
     cp -R "$GAME_DIR/." "$STAGE_DIR/workspace/game/"
     cp "$RUBRIC_FILE" "$STAGE_DIR/tests/rubric.json"
+    cp "$REPLAY_PREVIEW_MANIFEST" "$STAGE_DIR/tests/replay_reference.json"
 
     DOCKER_CREATE_ARGS=(
         --context "$DOCKER_CONTEXT"
         create
         --pull never
         --init
+        --env "GAMECRAFT_BENCH_REPLAY_IMAGE_ID=$REPLAY_IMAGE_ID"
     )
     VERIFIER_CMD=(
         python -m gamecraft_bench.verifier
         --project /workspace/game
         --rubric /tests/rubric.json
         --output /logs/verifier
+        --replay-reference /tests/replay_reference.json
     )
 
     if [ "$USE_STUB_JUDGE" -eq 1 ]; then
@@ -459,7 +526,7 @@ if [ "$SKIP_EVAL" -eq 0 ]; then
 
     echo "[verifier] staging project at /workspace/game and launching container..."
     EVAL_START="$(date +%s)"
-    CONTAINER_ID="$(docker "${DOCKER_CREATE_ARGS[@]}" "$DOCKER_IMAGE" "${VERIFIER_CMD[@]}")"
+    CONTAINER_ID="$(docker "${DOCKER_CREATE_ARGS[@]}" "$REPLAY_IMAGE_ID" "${VERIFIER_CMD[@]}")"
     docker --context "$DOCKER_CONTEXT" cp "$STAGE_DIR/." "$CONTAINER_ID:/"
 
     docker --context "$DOCKER_CONTEXT" start -a "$CONTAINER_ID" 2>&1 | tee "$VERIFIER_DIR/verifier_stdout.log" || VERIFIER_EXIT=${PIPESTATUS[0]}

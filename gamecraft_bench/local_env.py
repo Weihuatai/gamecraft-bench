@@ -42,6 +42,27 @@ from harbor.models.trial.paths import TrialPaths
 from gamecraft_bench import config
 
 
+REPLAY_PREVIEW_COMMAND = (
+    "python3 -m gamecraft_bench.verifier --project /workspace/game "
+    "--output /workspace/verify/replay-preview --capture-reference"
+)
+REPLAY_INSTRUCTIONS = f"""\
+## Final gameplay preview
+
+Before completing the task, replay the final game and all submitted demo traces:
+
+```sh
+{REPLAY_PREVIEW_COMMAND}
+```
+
+Inspect the gameplay in `/workspace/verify/replay-preview/demos/`. If you change
+the game or traces after recording, replace the preview with a fresh capture.
+The verifier scores the game only after reproducing the preview. Keep replayed
+gameplay independent of wall-clock time and seed project-specific random
+generators deterministically.
+"""
+
+
 class LocalSubprocessEnvironment(BaseEnvironment):
     """Run task commands as host subprocesses inside a sandbox dir."""
 
@@ -320,8 +341,14 @@ class LocalSubprocessEnvironment(BaseEnvironment):
                     shutil.copytree(child, dst)
                 else:
                     shutil.copy2(child, dst)
-        self.logger.info("Copied workspace template '%s' from %s into sandbox",
-                         name, self._short(src))
+            self.logger.info("Copied workspace template '%s' from %s into sandbox",
+                             name, self._short(src))
+
+        workspace_instructions = sandbox_workspace / "AGENTS.md"
+        existing = workspace_instructions.read_text(encoding="utf-8") if workspace_instructions.exists() else ""
+        if REPLAY_INSTRUCTIONS not in existing:
+            with workspace_instructions.open("a", encoding="utf-8") as instructions:
+                instructions.write("\n" + REPLAY_INSTRUCTIONS)
 
     async def stop(self, delete: bool) -> None:
         for pid in list(self._active_exec_pids):

@@ -84,6 +84,24 @@ Each task provides a natural-language game specification, a Godot-based workspac
 A valid submission includes a Godot project under `/workspace/game` and replayable input traces under `/workspace/game/demo_outputs/`.
 The verifier checks launchability, replays the submitted traces, records gameplay evidence, and applies the hidden rubric to the observed behavior.
 
+The generator records its final gameplay preview with the shared Godot replay runner. The verifier independently reruns every demo and checks the game snapshot, trace and runtime hashes, every replay frame, and the encoded video before calling any judge. A missing or mismatched preview stops scoring. Named scenarios use the game's normal `--scenario <id>` startup argument.
+
+For an existing local job, record and inspect a fresh generator-side preview, then verify it offline with the same image:
+
+```bash
+image=$(docker --context colima-gamecraft-bench image inspect --format '{{.Id}}' gamecraft-verifier-smoke:d64cc5d-judge-usage)
+(cd jobs/manual && GAMECRAFT_BENCH_DOCKER_IMAGE="$image" ./game-dev run JOB \
+  env "GAMECRAFT_BENCH_REPLAY_IMAGE_ID=$image" python -m gamecraft_bench.verifier \
+  --project /work/project/game --output /work/project/verify/replay-preview --capture-reference)
+./scripts/run_codex_gpt_6_2.sh -p tasks/TASK --job-name JOB --eval-only --stub-judge
+```
+
+Replace `TASK` and `JOB` with the task and job names. Omitting `--stub-judge` uses the configured live judge with the same evidence check. Use `--eval-only --capture-replay-reference` to compare and archive evidence without scoring. Keep the preview with the exact game snapshot and image that produced it. Historical jobs without a final preview need a fresh one, which establishes a new baseline.
+
+To compare different judges or run them in parallel, use a separate `--job-name` for each evaluation, each with a copy of the same game. Pass `--eval-only --replay-reference <manifest>` to every run with the path to the same generator preview.
+
+The shared verifier CLI defaults to `verify/replay-preview/replay_manifest.json` alongside the game directory. For a Harbor job, capture it in the generation environment with `python3 -m gamecraft_bench.verifier --project /workspace/game --output /workspace/verify/replay-preview --capture-reference`. Use `--replay-reference` for a preview stored elsewhere.
+
 ## Install
 
 Tested on Ubuntu 22.04. Run as root (or with `sudo`).
