@@ -1,0 +1,56 @@
+{
+  "version": "a2_split_v1",
+  "frozen_at": "2026-12-02",
+  "families": ["strategy", "shooter"],
+  "primary_verifier": {
+    "judge_backend": "openai",
+    "judge_model": "qwen4-max",
+    "max_completion_tokens": 6144,
+    "docker_image": "gamecraft-verifier-smoke:d64cc5d-judge-usage"
+  },
+  "pilot_dev_subset": [
+    "strategy-skirmish",
+    "shooter-neon-arena"
+  ],
+  "dev": [
+    "strategy-skirmish",
+    "shooter-neon-arena",
+    "strategy-towerdefense",
+    "shooter-wave-commander",
+    "strategy-auto-chess",
+    "strategy-pirate-fleet"
+  ],
+  "core_test": [
+    "shooter-bullet-cathedral",
+    "shooter-hotline-heist",
+    "shooter-void-patrol",
+    "shooter-sky-duel",
+    "shooter-mech-sortie",
+    "strategy-chess-variant",
+    "strategy-hex-conquest",
+    "strategy-siege-engineer",
+    "strategy-plant-defense",
+    "strategy-signal-rail-dispatcher"
+  ],
+  "extended_test": [
+    "strategy-ant-colony",
+    "strategy-ashen-spire",
+    "strategy-beastclash",
+    "strategy-kingdom-cards",
+    "strategy-puzzle-magnet-lab",
+    "strategy-robot-factory",
+    "strategy-rogue-joker-poker",
+    "strategy-spell-tactics"
+  ],
+  "optional_ood_platformer_test": [
+    "platformer-wall-dancer",
+    "platformer-time-loop",
+    "platformer-ink-trail",
+    "platformer-magnet-dash"
+  ],
+  "isolation_rules": [
+    "Only tasks in `dev` may have their verifier/breakdown.json, verifier/judge_log.json, or replay frames inspected during method design and prompt tuning.",
+    "Never read `tasks/<task>/tests/rubric.json` for any task in `core_test`, `extended_test`, or `optional_ood_platformer_test`.",
+    "Freeze all harness code, prompts, and hyperparameters in git before evaluating `core_test`."
+  ]
+}
