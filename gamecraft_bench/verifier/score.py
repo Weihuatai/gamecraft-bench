@@ -416,6 +416,20 @@ def _sample_frames(
 
 def _write_judge_usage(output_dir: Path, result: ScoreResult, attempts: list[dict]) -> None:
     measured = [item["usage"] for item in attempts if item["usage"] is not None]
+    if result.judge_model == "qwen4-max":
+        cost_field = "estimated_cost_cny"
+        unused_cost_field = "estimated_cost_usd"
+        cost_basis = None
+    else:
+        cost_field = "estimated_cost_usd"
+        unused_cost_field = "estimated_cost_cny"
+        cost_basis = {
+            "currency": "USD",
+            "pricing": "OpenAI GPT-5.5 standard list price",
+            "source": "https://developers.openai.com/api/docs/models/gpt-5.5",
+        }
+    for usage in measured:
+        usage.pop(unused_cost_field, None)
     totals: dict[str, int | float | None] = {}
     coverage: dict[str, int] = {}
     for field in (
@@ -424,13 +438,13 @@ def _write_judge_usage(output_dir: Path, result: ScoreResult, attempts: list[dic
         "uncached_input_tokens",
         "output_tokens",
         "reasoning_tokens",
-        "estimated_cost_usd",
+        cost_field,
     ):
-        values = [usage[field] for usage in measured if usage[field] is not None]
+        values = [usage[field] for usage in measured if usage.get(field) is not None]
         coverage[field] = len(values)
         if not values:
             totals[field] = None
-        elif field == "estimated_cost_usd":
+        elif field == cost_field:
             totals[field] = round(math.fsum(values), 9)
         else:
             totals[field] = sum(values)
@@ -442,11 +456,7 @@ def _write_judge_usage(output_dir: Path, result: ScoreResult, attempts: list[dic
         "attempts_without_usage": len(attempts) - len(measured),
         "attempts_with_value": coverage,
         "recorded_totals": totals,
-        "cost_basis": {
-            "currency": "USD",
-            "pricing": "OpenAI GPT-5.5 standard list price",
-            "source": "https://developers.openai.com/api/docs/models/gpt-5.5",
-        },
+        "cost_basis": cost_basis,
         "attempts": attempts,
     }
     (output_dir / "judge_usage.json").write_text(json.dumps(report, indent=2) + "\n")

@@ -23,12 +23,14 @@ import base64
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import _common
 from .base import JudgeError, JudgeRequest, JudgeResponse, JudgeUsage, MultimodalJudge
 
 _MAX_FRAMES = 40
 _MAX_COMPLETION_TOKENS = 4096
+_MODEL_COMPLETION_TOKEN_LIMITS = {"qwen4-max": 6144}
 
 
 def _parse_sse(raw: str) -> tuple[str, dict[str, object]]:
@@ -69,13 +71,18 @@ def _token_count(value: object, name: str) -> int | None:
     return count if type(count) is int and count >= 0 else None
 
 
-def _read_usage(response: object, requested_model: str) -> JudgeUsage | None:
+def _read_usage(
+    response: object, requested_model: str, *, base_url: str | None = None
+) -> JudgeUsage | None:
     usage = _response_field(response, "usage")
     input_tokens = _token_count(usage, "prompt_tokens")
     output_tokens = _token_count(usage, "completion_tokens")
     input_details = _response_field(usage, "prompt_tokens_details")
     cached_tokens = _token_count(input_details, "cached_tokens")
-    if input_tokens is not None and cached_tokens is not None and cached_tokens > input_tokens:
+    invalid_cache_count = (
+        input_tokens is not None and cached_tokens is not None and cached_tokens > input_tokens
+    )
+    if invalid_cache_count:
         cached_tokens = None
     uncached_tokens = (
         input_tokens - cached_tokens
@@ -110,6 +117,28 @@ def _read_usage(response: object, requested_model: str) -> JudgeUsage | None:
             / 1_000_000,
             9,
         )
+
+    estimated_cost_cny = None
+    if (
+        model == "qwen4-max"
+        and service_tier is None
+        and input_tokens is not None
+        and 0 < input_tokens <= 1_000_000
+        and output_tokens is not None
+        and not invalid_cache_count
+    ):
+        host = urlsplit(base_url or "").hostname or ""
+        if host == "dashscope.aliyuncs.com" or host.endswith(".cn-beijing.maas.aliyuncs.com"):
+            # Model Studio Beijing real-time prices per million tokens. The
+            # verifier uses implicit caching. Missing hits are priced as input.
+            # https://help.aliyun.com/zh/model-studio/model-pricing
+            cache_hits = cached_tokens or 0
+            estimated_cost_cny = round(
+                ((input_tokens - cache_hits) * 10 + cache_hits * 0.5 + output_tokens * 30)
+                / 1_000_000,
+                9,
+            )
+
     return JudgeUsage(
         model=model,
         service_tier=service_tier,
@@ -119,6 +148,7 @@ def _read_usage(response: object, requested_model: str) -> JudgeUsage | None:
         output_tokens=output_tokens,
         reasoning_tokens=reasoning_tokens,
         estimated_cost_usd=estimated_cost,
+        estimated_cost_cny=estimated_cost_cny,
     )
 
 
@@ -202,7 +232,9 @@ class OpenAIJudge(MultimodalJudge):
         try:
             resp = client.chat.completions.create(
                 model=self.model,
-                max_completion_tokens=_MAX_COMPLETION_TOKENS,
+                max_completion_tokens=_MODEL_COMPLETION_TOKEN_LIMITS.get(
+                    self.model, _MAX_COMPLETION_TOKENS
+                ),
                 messages=[
                     {"role": "system", "content": _common.SYSTEM_INSTRUCTION},
                     {"role": "user", "content": content},
@@ -219,7 +251,7 @@ class OpenAIJudge(MultimodalJudge):
         except AttributeError:
             raw_str = resp if isinstance(resp, str) else getattr(resp, "text", None) or str(resp)
             text, usage_source = _parse_sse(raw_str)
-        usage = _read_usage(usage_source, self.model)
+        usage = _read_usage(usage_source, self.model, base_url=base_url)
         try:
             scores, rationales = _common.parse_judge_json(text, request.requirements)
         except ValueError as e:

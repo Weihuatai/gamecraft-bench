@@ -26,6 +26,7 @@ class JudgeUsage:
     output_tokens: int | None
     reasoning_tokens: int | None
     estimated_cost_usd: float | None
+    estimated_cost_cny: float | None = None
 
 
 class JudgeError(RuntimeError):
