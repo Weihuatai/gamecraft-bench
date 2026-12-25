@@ -1,0 +1,19 @@
+# Build from the repository root. Reuse the same image ID for all arms.
+FROM python:3.12-slim-bookworm
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xvfb xdotool ffmpeg x11-utils x11-xserver-utils libxcursor1 libxinerama1 \
+    libxrandr2 libxi6 libgl1 libgl1-mesa-dri libegl1 libfontconfig1 \
+    unzip ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) arch=x86_64 ;; arm64) arch=arm64 ;; *) exit 1 ;; esac && \
+    binary="Godot_v4.6.2-stable_linux.$arch" && \
+    curl -fsSL --retry 3 "https://github.com/godotengine/godot/releases/download/4.6.2-stable/$binary.zip" -o /tmp/godot.zip && \
+    unzip -q /tmp/godot.zip -d /tmp && install /tmp/"$binary" /usr/local/bin/godot && \
+    rm /tmp/godot.zip /tmp/"$binary" && godot --version
+RUN pip install --no-cache-dir "openai>=1.55,<3"
+WORKDIR /bench
+ENV PYTHONPATH=/bench PYTHONDONTWRITEBYTECODE=1 GODOT_SILENCE_ROOT_WARNING=1
+COPY gamecraft_bench/__init__.py gamecraft_bench/config.py /bench/gamecraft_bench/
+COPY gamecraft_bench/verifier /bench/gamecraft_bench/verifier/
+RUN python -m gamecraft_bench.verifier --help >/dev/null

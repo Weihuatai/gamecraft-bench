@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    printf '%s\n' 'Usage:'
+    printf '%s\n' '  game-dev doctor'
+    printf '%s\n' '  game-dev python [Python arguments...]'
+    printf '%s\n' '  game-dev check <project> [--scenario <id>]'
+    printf '%s\n' '  game-dev shot <project> [--frames <N>] [--scenario <id>] [--scene <res://path>]'
+    printf '%s\n' '  game-dev run <project> <command> [arguments...]'
+}
+
+action=${1:-}
+case "$action" in
+    --help|-h)
+        usage
+        exit 0
+        ;;
+    python)
+        shift
+        if ! command -v uv >/dev/null 2>&1; then
+            printf '%s\n' 'game-dev python requires uv on PATH.' >&2
+            exit 1
+        fi
+        exec env -u PYTHONPATH -u PYTHONHOME uv --no-config run \
+            --no-project --no-env-file --isolated --python 3.12 \
+            --with 'Pillow==13.0.0' -- python "$@"
+        ;;
+esac
+
+docker_context=${GAMECRAFT_BENCH_DOCKER_CONTEXT:-colima-gamecraft-bench}
+docker_image=${GAMECRAFT_BENCH_DOCKER_IMAGE:-gamecraft-verifier-smoke:d64cc5d-judge-usage}
+guest_root=${GAMECRAFT_GUEST_ROOT:-$(cd -- "$(dirname -- "$0")" && pwd -P)}
+container=(
+    docker --context "$docker_context" run --rm --pull never --network none --init
+    --user "$(id -u):$(id -g)" --env HOME=/tmp/godot-home
+    --mount "type=bind,src=$guest_root/.runtime,dst=/work/tools,readonly"
+)
+
+if [[ "$action" == doctor ]]; then
+    if ! command -v docker >/dev/null 2>&1; then
+        printf '%s\n' 'game-dev requires Docker on PATH.' >&2
+        exit 1
+    fi
+    if ! docker --context "$docker_context" info >/dev/null; then
+        printf 'Cannot connect to Docker context %s.\n' "$docker_context" >&2
+        if [[ "$docker_context" == colima-gamecraft-bench ]]; then
+            printf '%s\n' 'Start it with: colima --profile gamecraft-bench start --activate=false' >&2
+        fi
+        exit 1
+    fi
+    if ! docker --context "$docker_context" image inspect "$docker_image" >/dev/null; then
+        printf 'Verifier image %s is missing in context %s.\n' "$docker_image" "$docker_context" >&2
+        exit 1
+    fi
+    "${container[@]}" "$docker_image" bash -ec '
+        mkdir -p "$HOME"
+        for tool in godot Xvfb grep; do
+            command -v "$tool" >/dev/null || { printf "Missing container tool: %s\n" "$tool" >&2; exit 1; }
+        done
+        for file in screenshot.sh screenshot.gd; do
+            test -r "/work/tools/$file" || { printf "Missing screenshot runtime file: %s\n" "$file" >&2; exit 1; }
+        done
+        godot --version
+    '
+    printf 'GameCraft environment ready (%s, %s).\n' "$docker_context" "$docker_image"
+    exit 0
+fi
+project=${2:-}
+if [[ "$action" != check && "$action" != shot && "$action" != run ]] ||
+   [[ ! "$project" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    usage >&2
+    exit 2
+fi
+shift 2
+
+root=$(cd -- "$(dirname -- "$0")" && pwd -P)
+if [[ ! -f "$root/$project/game/project.godot" ]]; then
+    printf 'Missing project.godot in %s\n' "$root/$project/game" >&2
+    exit 2
+fi
+
+guest_project="$guest_root/$project"
+if [[ "$action" == run ]]; then
+    if [[ $# -eq 0 ]]; then
+        usage >&2
+        exit 2
+    fi
+    exec "${container[@]}" \
+        --mount "type=bind,src=$guest_project,dst=/work/project" \
+        --workdir /work/project "$docker_image" bash -ec '
+            mkdir -p "$HOME"
+            exec "$@"
+        ' game-dev "$@"
+fi
+
+mkdir -p "$root/$project/checks"
+output=$(mktemp -d "$root/$project/checks/$action.XXXXXX")
+printf 'Artifacts: %s\n' "$output"
+
+"${container[@]}" \
+    --mount "type=bind,src=$guest_project/game,dst=/work/game" \
+    --mount "type=bind,src=$guest_project/checks/${output##*/},dst=/work/checks" \
+    --workdir /work "$docker_image" bash -euo pipefail -c '
+        mkdir -p "$HOME"
+        run_logged() {
+            local log="/work/checks/$1.log" status=0
+            shift
+            "$@" >"$log" 2>&1 || status=$?
+            if (( status != 0 )); then
+                tail -20 "$log" >&2
+                return "$status"
+            fi
+            if grep -qE "(^|m|[[:space:]])(SCRIPT ERROR|ERROR):" "$log"; then
+                grep -nE "(^|m|[[:space:]])(SCRIPT ERROR|ERROR):" "$log" | sed -n "1,20p" >&2
+                return 1
+            fi
+        }
+
+        action=$1
+        shift
+        run_logged import godot --headless --path /work/game --import
+        if [[ "$action" == check ]]; then
+            run_logged launch godot --headless --path /work/game --quit-after 5 -- "$@"
+            printf "%s\n" "Headless launch passed."
+        else
+            run_logged screenshot bash /work/tools/screenshot.sh \
+                --path /work/game --out /work/checks/game.png --frames 60 "$@"
+            test -s /work/checks/game.png
+            printf "%s\n" "Captured game.png."
+        fi
+    ' game-dev "$action" "$@"

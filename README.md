@@ -1,279 +1,104 @@
-<p align="center">
-  <img src="media/benchmark_title.png" alt="GameCraft-Bench" width="90%">
-</p>
+# Replay-Guided Specialist Repair for AI-Generated Games
 
-<p align="center">
-  <a href="https://tongxuluo.github.io/gamecraft-bench-website">Website</a> •
-  <a href="https://arxiv.org/abs/2606.17861">Paper</a> •
-  <a href="https://tongxuluo.github.io/gamecraft-bench-website/#demos">Demos</a>
-</p>
+**CSC5051 · Track A2 · Group 112**
 
-**GameCraft-Bench: Can Agents Build Playable Games End-to-End in a Real Game Engine?**
+Huatai Wei and Zhengkang Hu
 
-GameCraft-Bench evaluates whether coding agents can transform natural-language game specifications into complete, playable Godot projects.
-Unlike traditional coding tasks, game generation depends on scripts, scenes, assets, rendering, runtime configuration, and player-game interaction working together as one executable system.
+We compare four ways of turning a game brief into a playable Godot project. The central question is whether two specialists can improve a game when they must preserve its recorded player inputs.
 
-The benchmark contains **140 tasks** across **15 game families**.
-Each agent must submit a complete Godot project together with replayable demonstration traces.
-The verifier launches the project, replays the traces, records gameplay evidence, and scores observed play with a hidden rubric and multimodal judge.
+| Workflow | Starting point | What the agent does |
+|---|---|---|
+| A · Direct build | Game brief | Builds a game and records input traces. |
+| B · Plan then build | Same brief | Writes a plan before building and recording traces. |
+| C · Replay-guided repair | Matching B game | Reviews the plan and replay frames, edits once, and checks the original traces. |
+| D · Specialist repair | Matching A game | Edits separate copies for content and art (DA) and mechanics and visual feedback (MV), then merges compatible changes and selects a build. |
 
-The benchmark runs on top of [Harbor](https://github.com/harbor-framework/harbor) and ships with a custom local-subprocess environment for Docker-less hosts.
+D compares the original against DA and MV against the merge. The two winners meet in the final. The selector sees anonymous replay pairs. Ties are broken at random. A separate judge scores the selected game. Failed candidates are excluded, and the bracket records each decision.
 
----
+## Try it offline
 
-## Benchmark overview
+This branch uses the base benchmark files from commit `649465f`. If you received the code-only ZIP, extract its contents over that checkout first.
 
-GameCraft-Bench is organized around three desiderata for end-to-end game generation:
-
-- **Engine Grounding**: games are generated and evaluated inside a concrete game engine and runtime environment.
-- **Artifact Completeness**: agents must deliver complete launchable game projects rather than isolated scripts, scenes, or assets.
-- **Interactive Verification**: games are judged by observed behavior under player input, using replayed demonstrations as standardized gameplay evidence.
-
-The task suite covers diverse 2D game-generation demands, including continuous control and collision, rule and state management, progression and economy, exploration, narrative interaction, and presentation-heavy gameplay.
-
-| Family | Tasks | Family | Tasks | Family | Tasks |
-|---|---:|---|---:|---|---:|
-| Platformer | 19 | Strategy | 17 | Tycoon | 16 |
-| Open-world | 15 | Roguelike | 14 | Visual novel | 11 |
-| Puzzle | 8 | Shooter | 7 | Simulation | 6 |
-| Card game | 5 | Horror | 5 | Rhythm | 5 |
-| Idle | 4 | Racing | 4 | Sports | 4 |
-
-## Main results
-
-Frontier coding agents remain far from reliable end-to-end game generation.
-The strongest evaluated configuration reaches **65.70%** overall.
-
-| Harness | Model | Model Type | Date | Overall | Mechanics | Depth | Visuals | Art |
-|---|---|---|---:|---:|---:|---:|---:|---:|
-| Codex | GPT-6 Astra xhigh | Vision | 2026-09-03 | **75.86** | **84.99** | **68.74** | **77.83** | **78.07** |
-| Codex | GPT-6 Sol xhigh | Vision | 2026-09-22 | 69.00 | 81.43 | 63.83 | 71.54 | 67.69 |
-| Claude Code | Opus 5 xhigh | Vision | 2026-07-24 | 68.44 | 76.75 | 63.31 | 68.04 | 70.11 |
-| Claude Code | Fable 5 high | Vision | 2026-06-09 | 65.72 | 76.52 | 58.61 | 66.93 | 67.68 |
-| Codex | GPT-5.6-sol high | Vision | 2026-07-09 | 60.50 | 74.50 | 56.10 | 64.80 | 57.00 |
-| Kimi Code | Kimi-K3 | Vision | 2026-07-16 | 56.96 | 73.03 | 53.38 | 56.90 | 53.59 |
-| SeeleAgent | Seele02-pro | Vision | 2026-07-09 | 50.70 | 68.42 | 48.76 | 52.74 | 44.17 |
-| Claude Code | Opus-4.7 high | Vision | 2026-04-16 | 41.46 | 55.34 | 39.48 | 42.78 | 36.86 |
-| Claude Code | Deepseek-V4-Flash-0731 | Text | 2026-07-31 | 40.61 | 52.11 | 37.14 | 43.70 | 37.72 |
-| Codex | GPT-5.5 high | Vision | 2026-04-23 | 39.49 | 54.36 | 38.61 | 41.84 | 32.94 |
-| Claude Code | GLM-5.2	| Text| 2026-06-16 | 39.12 | 50.09 | 36.40 | 41.06 | 36.29 |
-| Kimi Code | Kimi-K2.6 | Vision | 2026-04-20 | 30.65 | 39.76 | 28.07 | 33.66 | 27.99 |
-| Claude Code | MiMo-V2.5-Pro | Text | 2026-04-23 | 24.10 | 32.33 | 22.59 | 27.45 | 20.65 |
-| Code Buddy | GLM-5.1 | Text | 2026-04-07 | 18.29 | 25.23 | 17.80 | 21.14 | 14.59 |
-| Code Buddy | MiniMax-M2.7 | Text | 2026-03-18 | 10.95 | 14.27 | 9.92 | 14.92 | 8.85 |
-| Codex | DeepSeek-V4-Pro | Text | 2026-04-24 | 2.15 | 2.25 | 1.69 | 1.97 | 2.63 |
-
-Scores are percentages. Mechanics, Depth, Visuals, and Art correspond to the
-four rubric categories: Core Mechanics, Content Depth, Functional Visuals, and
-Art and Presentation.
-
-## Token usage
-
-For the model runs listed below, we report token usage rather than dollar cost because provider pricing, routing endpoints, cache policies, and enterprise agreements vary. Users can combine these counts with their own provider pricing to estimate monetary cost.
-
-| Model | Tasks | Input tokens total | Cache tokens total | Output tokens total | Avg input / task | Avg output / task |
-|---|---:|---:|---:|---:|---:|---:|
-| Kimi-K2.6 | 140 | 2.24B | 2.22B | 10.9M | 16.0M | 77.7K |
-| Claude Opus-4.7 | 140 | 1.58B | 1.50B | 9.4M | 11.3M | 67.0K |
-| DeepSeek-V4-Pro | 140 | 232.6M | 58.0M | 7.8M | 1.7M | 55.4K |
-| GPT-5.5 (Codex) | 140 | 148.5M | 130.3M | 2.8M | 1.1M | 20.0K |
-
-## Evaluation protocol
-
-Each task provides a natural-language game specification, a Godot-based workspace, shared resources, and a hidden rubric.
-A valid submission includes a Godot project under `/workspace/game` and replayable input traces under `/workspace/game/demo_outputs/`.
-The verifier checks launchability, replays the submitted traces, records gameplay evidence, and applies the hidden rubric to the observed behavior.
-
-The generator records its final gameplay preview with the shared Godot replay runner. The verifier independently reruns every demo and checks the game snapshot, trace and runtime hashes, every replay frame, and the encoded video before calling any judge. A missing or mismatched preview stops scoring. Named scenarios use the game's normal `--scenario <id>` startup argument.
-
-For an existing local job, record and inspect a fresh generator-side preview, then verify it offline with the same image:
+Run from the repository root on Linux or macOS with Python 3.12, Bash and rsync. The dry run lists each job and its prerequisite. The tests use local stand-ins for the external services.
 
 ```bash
-image=$(docker --context colima-gamecraft-bench image inspect --format '{{.Id}}' gamecraft-verifier-smoke:d64cc5d-judge-usage)
-(cd jobs/manual && GAMECRAFT_BENCH_DOCKER_IMAGE="$image" ./game-dev run JOB \
-  env "GAMECRAFT_BENCH_REPLAY_IMAGE_ID=$image" python -m gamecraft_bench.verifier \
-  --project /work/project/game --output /work/project/verify/replay-preview --capture-reference)
-./scripts/run_codex_gpt_6_2.sh -p tasks/TASK --job-name JOB --eval-only --stub-judge
+./scripts/run_abcd.sh -p strategy-skirmish --dry-run
+./scripts/run_abcd.sh --full --dry-run
+python3 -B -m unittest discover -s scripts/auto_research -v
 ```
 
-Replace `TASK` and `JOB` with the task and job names. Omitting `--stub-judge` uses the configured live judge with the same evidence check. Use `--eval-only --capture-replay-reference` to compare and archive evidence without scoring. Keep the preview with the exact game snapshot and image that produced it. Historical jobs without a final preview need a fresh one, which establishes a new baseline.
+The [task split](splits/a2_split_v1.json) contains 17 strategy and 7 shooter tasks. The full run schedules 24 tasks × 2 attempts × 4 workflows, for 192 final evaluations. The default pilot covers four tasks once.
 
-To compare different judges or run them in parallel, use a separate `--job-name` for each evaluation, each with a copy of the same game. Pass `--eval-only --replay-reference <manifest>` to every run with the path to the same generator preview.
+## Set up a live run
 
-The shared verifier CLI defaults to `verify/replay-preview/replay_manifest.json` alongside the game directory. For a Harbor job, capture it in the generation environment with `python3 -m gamecraft_bench.verifier --project /workspace/game --output /workspace/verify/replay-preview --capture-reference`. Use `--replay-reference` for a preview stored elsewhere.
-
-## Install
-
-Tested on Ubuntu 22.04. Run as root (or with `sudo`).
-
-### 1. System dependencies
+Live runs consume paid model calls. Use an isolated machine or VM with no unrelated credentials. The build agents need Docker access and some launchers use the Codex full-access sandbox mode. Install Docker, Codex CLI, uv and Godot 4.6.2. Make sure the Docker daemon can mount the checkout. Set `GODOT_BIN` to the executable if Godot is outside your PATH.
 
 ```bash
-apt update
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    xvfb xdotool ffmpeg x11-utils x11-xserver-utils \
-    libxcursor1 libxinerama1 libxrandr2 libxi6 libgl1 libegl1 \
-    unzip ca-certificates curl \
-    x11vnc novnc
-```
-
-These cover everything the verifier and dashboard need:
-- `xvfb` — virtual X display for headless replay
-- `xdotool` — synthetic mouse / keyboard injection
-- `ffmpeg` — screen recording (`x11grab`)
-- `x11-utils` / `x11-xserver-utils` — display probes
-- `libxcursor1` … `libegl1` — runtime libraries Godot dlopens
-- `x11vnc` / `novnc` — browser-based dashboard play sessions
-
-### 2. Godot 4.6.2
-
-Pinned for reproducibility. Direct GitHub download often fails behind the GFW; the `gh-proxy.com` mirror is the easy fallback:
-
-```bash
-mkdir -p /opt/godot && cd /opt/godot
-curl -sSL -o godot.zip \
-    "https://gh-proxy.com/https://github.com/godotengine/godot/releases/download/4.6.2-stable/Godot_v4.6.2-stable_linux.x86_64.zip"
-unzip -o godot.zip && rm godot.zip
-mv Godot_v4.6.2-stable_linux.x86_64 godot
-chmod +x godot
-ln -sf /opt/godot/godot /usr/local/bin/godot
-
-godot --version       # → 4.6.2.stable.official.71f334935
-```
-
-If the direct link works for you, drop the `gh-proxy.com/` prefix.
-
-### 3. Python
-
-```bash
-git clone <this-repo> game-bench && cd game-bench
-uv venv --python 3.12 .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
-uv pip install -e .          # add --index-url https://pypi.tuna.tsinghua.edu.cn/simple if needed
+python3 -m pip install 'openai>=1.55,<3'
+codex login
+export GAMECRAFT_BENCH_DOCKER_CONTEXT=default
+export GAMECRAFT_BENCH_DOCKER_IMAGE=gamecraft-a2:local
+docker --context "$GAMECRAFT_BENCH_DOCKER_CONTEXT" build \
+  -f scripts/auto_research/Dockerfile.abc -t "$GAMECRAFT_BENCH_DOCKER_IMAGE" .
+python3 scripts/fetch_assets.py
+python3 scripts/fetch_oga_assets.py --license CC0
 ```
 
-### 4. Local config
+The default coding model is `gpt-6.1-terra` with high reasoning effort. Your Codex account needs access to this model. Use an OpenAI-compatible endpoint that serves both `qwen3.8-flash` (merge advice and selection) and `qwen4-max` (final scoring). Set the following shell variables in a local, ignored `.env` file. Replace the example values with your provider settings.
 
 ```bash
-cp .env.example .env         # fill in API keys / paths if defaults aren't right
+GAMECRAFT_BENCH_JUDGE=openai
+GAMECRAFT_BENCH_JUDGE_MODEL=qwen4-max
+GAMECRAFT_BENCH_JUDGE_OPENAI_BASE_URL='https://your-provider.example/v1'
+GAMECRAFT_BENCH_JUDGE_OPENAI_API_KEY='your-key'
 ```
 
-`.env` holds judge API keys (`OPENAI_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, …),
-the path to the Godot binary, and any path overrides. All scripts under `scripts/` source it automatically.
+## Run the comparison
 
-### 5. Asset libraries (optional but expected)
-
-Tasks share two CC0 / permissive 2D asset pools, mounted read-only into each trial:
-
-- **Kenney** at `/workspace/assets/library/` — themed packs (sprites, tilesets, UI, audio). ~480 MB across ~157 packs.
-- **OpenGameArt** at `/workspace/assets/library-oga/` — narrative / RPG / pixel-art entries scraped from opengameart.org. Per-entry `LICENSE.txt` records the source URL and license string.
+Start with one task and one worker. Keep the same Docker image and environment across a matched comparison.
 
 ```bash
-python scripts/fetch_assets.py                              # Kenney
-python scripts/fetch_oga_assets.py --license CC0            # OGA, CC0 only
+./scripts/run_abcd.sh -p strategy-skirmish -j 1
 ```
 
-Both fetchers are idempotent; safe to re-run.
-
-## Run a task
+To run all four methods on the full split, use the following command.
 
 ```bash
-./scripts/run.sh -p tasks/<task> --agent <agent>
+./scripts/run_abcd.sh --full -j 4
 ```
 
-`run.sh` is a thin wrapper around `harbor run` that sources `.env`, activates the venv, sets `PYTHONPATH`, and points harbor at our custom
-`LocalSubprocessEnvironment`. Use `--agent oracle` to run the bundled reference solution; `--agent nop` to confirm a do-nothing agent fails (0.0).
-All extra arguments are forwarded to Harbor, so `-n`, `-x`, `--job-name`, `--delete`, and `--ak ...` work the same way as in `harbor run`.
-
-For local coding-agent runs, use the dedicated wrappers.
-They source `.env`, pin the local agent implementation, forward the required API credentials into the agent subprocess, and default to `--no-delete` so generated projects remain under the job directory for inspection.
+You can also run each workflow separately. Use the same task and repeat index for each pair. C requires B, and D requires A. The C and ABCD entry points enable screenshots during repair.
 
 ```bash
-# Claude Code + Opus-4.7
-./scripts/run_claude_code_opus_4_7.sh --ak reasoning_effort=high -p tasks/<task>
-
-# Codex CLI + GPT-5.5
-./scripts/run_codex_gpt_5_5.sh --ak reasoning_effort=high -p tasks/<task>
-
-# Kimi Code + Kimi coding model
-./scripts/run_kimi_code.sh -p tasks/<task>
-
-# Claude Code + MiMo-V2.5-Pro through an Anthropic-compatible endpoint
-./scripts/run_claude_code_mimo_2_5.sh --ak reasoning_effort=high -p tasks/<task>
+./scripts/run_group_a.sh -p strategy-skirmish --repeat 1
+./scripts/run_group_b.sh -p strategy-skirmish --repeat 1
+./scripts/run_group_c.sh -p strategy-skirmish --repeat 1
+./scripts/run_group_d.sh -p strategy-skirmish --repeat 1
 ```
 
-Claude Code / Codex-based wrappers require `--ak reasoning_effort=<low|medium|high>`.
-The Kimi wrapper passes `--ak thinking=true` by default.
+Use `--repeat 2` for the second attempt or `--repeat both` for both attempts. Add `--dry-run` to preview any of these commands. The scheduler validates completed jobs before reuse and preserves incomplete generations for inspection. Use a fresh checkout for a new study after changing a prompt or model.
 
-Job artifacts land under `$GAMECRAFT_BENCH_JOBS_ROOT` (default `../gamecraft-bench-jobs/<timestamp>/<task>__<id>/`).
+## Inspect the outputs
 
-## Dashboard
+The runner prints the mean score for each workflow and writes one row per evaluation to `jobs/compare24/abcd.csv`. Scores use a 100-point scale. Compare C with B and D with A for the same task and attempt. The combined token columns include the parent build once. These workflows use different amounts of computation.
 
-`gamecraft_bench/dashboard/` is a browser-based dashboard for inspecting benchmark jobs, scores, artifacts, and the playable games agents produce.
-When launching a game for interactive inspection, it snapshots the project to a temporary play directory so the agent's retained sandbox is not disturbed.
+| Path relative to `jobs/manual/<job>/` | Contents |
+|---|---|
+| `game/` | Godot project, with recorded inputs in `demo_outputs/` |
+| `verify/replay-preview/` | Preview frames and replay manifest |
+| `verifier/` | Final replay manifest and score breakdown |
+| `work/rtv/tournament_bracket.json` | D's pairings, votes and selected builds |
 
-```bash
-./scripts/dashboard_service.sh             # default port 6090, default jobs root
-./scripts/dashboard_service.sh --port 7000 --jobs-root /custom/path
-```
+The anonymous labels use seed `8 + match index`. Random tie draws are independent of this label shuffle. Inspect the recorded winner to audit a particular run. Generation and scoring can vary across runs.
 
-Forward the port in VS Code (Ports panel), open `http://localhost:6090/`, then either:
+## Implementation
 
-- Click **Play** on a single trial, or
-- Tick the checkboxes on multiple trials and click **Compare** to open a grid view with one live noVNC iframe per game (auto-laid-out 2/3/4 columns). Each cell has its own Refresh / Stop button and is fully interactive.
+- [Scheduler and validation](scripts/auto_research/abc_runner.py)
+- [Direct generation](scripts/run_codex_gpt_6_2.sh) and [planning](scripts/auto_research/run_idea1_contract_plan.sh)
+- [Replay-guided edit](scripts/auto_research/compare_c.py) and [screenshot renderer](scripts/auto_research/shot_renderer.py)
+- [Specialist branches and merge](scripts/auto_research/run_idea8_pareto_pdr.sh) and [blind selection](gamecraft_bench/auto_research/idea8_pareto_pdr.py)
+- [Replay verification](gamecraft_bench/verifier/evidence.py)
 
-Architecture: a session pool of up to 8 X displays (`:300`–`:307`, disjoint from the verifier's `:99`–`:199` range), each backing a dedicated Xvfb + Godot + x11vnc trio. The FastAPI app serves noVNC's static files at `/novnc/` and bridges browser WebSocket frames to x11vnc TCP at `/ws/{sid}`. Closing the browser tab fires `navigator.sendBeacon` to free the slot.
-
-## Adding a task
-
-1. `harbor task init <org>/<task-name>` from the repo root.
-2. Move the generated dir under `tasks/`.
-3. Fill in `instruction.md` and `tests/rubric.json` (build_check, requirements, score_formula).
-4. Optional: write `solution/solve.sh` for the oracle agent.
-5. End-to-end check:
-   ```bash
-   ./scripts/run.sh -p tasks/<task> --agent oracle
-   ```
-
-Task assets / starter scaffold go under `tasks/<task>/workspace/`; contents are copied into the agent's `/workspace/` at env start.
-
-## Scope
-
-GameCraft-Bench focuses on 2D game generation in Godot.
-This makes the benchmark lightweight and reproducible for headless evaluation, but it does not cover Unity, Unreal, 3D games, multiplayer systems, large-scale physics, or long-form production workflows.
-The verifier scores visual gameplay evidence; audio-dependent aspects are represented through visible game behavior rather than direct audio evaluation.
-
-The benchmark measures whether an agent follows the game specification and realizes the requested mechanics, content, visual state, and presentation in an executable artifact.
-It does not attempt to measure whether a generated game is subjectively fun.
-
-## Acknowledgment
-
-GameCraft-Bench builds on [Godot](https://github.com/godotengine/godot) as the game engine runtime and [Harbor](https://github.com/harbor-framework/harbor) as the benchmark and agent-execution harness.
-We thank the open-source communities behind these projects for making reproducible, end-to-end game-generation evaluation possible.
-
-## Citation
-
-If you find GameCraft-Bench useful, please cite us:
-
-```bibtex
-@article{luo2026gamecraft,
-  title={GameCraft-Bench: Can Agents Build Playable Games End-to-End in a Real Game Engine?},
-  author={Luo, Tongxu and Wang, Rongsheng and Bi, Jiaxi and Xu, Chenming and Tang, Zhengyang and Chen, Jianlong and Liang, Juhao and Ji, Ke and Guo, Shuqi and Du, Yuhao and Bu, Fan and Du, Wenyu and Zhang, Xiaotong and Li, Kyle and Wang, Shaobo and Zhang, Linfeng and Liu, Yuxuan and Lai, Xin and Li, Chenxin and Guo, Yiduo and Zhang, Zhexin and Wang, Xinyuan and Bai, Tianyi and Li, Ziniu and Wang, Benyou},
-  journal={arXiv preprint arXiv:2606.17861},
-  year={2026}
-}
-```
-
-## License
-
-Apache-2.0.
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=tongxuluo%2Fgamecraft-bench&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=tongxuluo/gamecraft-bench&type=date&theme=dark&legend=top-left&sealed_token=Oj5XJUlneIlTwdMGGkUVI6CWeXfPgPas68WSAdFeSALo_KppZ7Fb-eJUrhnRnNvmVFdZDX-t4Z3hVwBfa7_O5Psv85JMT1eFEOw6VxKAKcdZGibitlJBMw" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=tongxuluo/gamecraft-bench&type=date&legend=top-left&sealed_token=Oj5XJUlneIlTwdMGGkUVI6CWeXfPgPas68WSAdFeSALo_KppZ7Fb-eJUrhnRnNvmVFdZDX-t4Z3hVwBfa7_O5Psv85JMT1eFEOw6VxKAKcdZGibitlJBMw" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=tongxuluo/gamecraft-bench&type=date&legend=top-left&sealed_token=Oj5XJUlneIlTwdMGGkUVI6CWeXfPgPas68WSAdFeSALo_KppZ7Fb-eJUrhnRnNvmVFdZDX-t4Z3hVwBfa7_O5Psv85JMT1eFEOw6VxKAKcdZGibitlJBMw" />
- </picture>
-</a>
+This project builds on [GameCraft-Bench](https://github.com/FreedomIntelligence/GameCraft-Bench) by Luo et al. See the [benchmark paper](https://arxiv.org/abs/2606.17861) and the [Apache 2.0 license](LICENSE). Downloaded game assets retain their individual licenses.

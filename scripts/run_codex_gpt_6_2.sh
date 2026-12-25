@@ -320,6 +320,24 @@ EOF
         cat "$TASK_DIR/instruction.md"
     } > "$PROMPT_FILE"
 
+    MODEL_ARGS=(-m "$MODEL" -c "model_reasoning_effort=\"$REASONING_EFFORT\"")
+    # Explicit experiment settings take precedence over the local resume list.
+    tier="${GAMECRAFT_CODEX_TIER:-}"
+    if [[ -z "$tier" && "$MODEL" == gpt-6.1-terra && "$REASONING_EFFORT" == high ]] &&
+        [[ -f "$REPO_ROOT/jobs/compare24/default-jobs.txt" ]] &&
+        grep -Fxq -- "$JOB_NAME" "$REPO_ROOT/jobs/compare24/default-jobs.txt"; then
+        tier=default
+    fi
+    if [[ -n "$tier" ]]; then
+        case "$tier" in
+            fast|default) ;;
+            *) echo "Invalid GAMECRAFT_CODEX_TIER" >&2; exit 2 ;;
+        esac
+        MODEL_ARGS+=(-c "service_tier=\"$tier\"")
+        echo "$tier" > "$AGENT_DIR/requested_service_tier"
+        echo "[codex] requested service tier: $tier"
+    fi
+
     GEN_START="$(date +%s)"
     ATTEMPT=1
     CODEX_OK=0
@@ -334,8 +352,7 @@ EOF
         if [ "$CODEX_USE_API" -eq 1 ]; then
             codex exec \
                 -C "$MANUAL_ROOT" \
-                -m "$MODEL" \
-                -c "model_reasoning_effort=\"$REASONING_EFFORT\"" \
+                "${MODEL_ARGS[@]}" \
                 -s "$SANDBOX_MODE" \
                 --json \
                 -o "$LAST_MSG_FILE" \
@@ -346,8 +363,7 @@ EOF
             env -u OPENAI_API_KEY -u CODEX_API_KEY -u OPENAI_BASE_URL \
                 codex exec \
                 -C "$MANUAL_ROOT" \
-                -m "$MODEL" \
-                -c "model_reasoning_effort=\"$REASONING_EFFORT\"" \
+                "${MODEL_ARGS[@]}" \
                 -s "$SANDBOX_MODE" \
                 --json \
                 -o "$LAST_MSG_FILE" \
@@ -613,6 +629,10 @@ record = {
     "codex_usage": usage,
     "eval": eval_summary,
 }
+tier_file = project_dir / "agent" / "requested_service_tier"
+if tier_file.is_file():
+    record["requested_service_tier"] = tier_file.read_text().strip()
+
 summary_path.write_text(json.dumps(record, indent=2) + "\n")
 
 print("")

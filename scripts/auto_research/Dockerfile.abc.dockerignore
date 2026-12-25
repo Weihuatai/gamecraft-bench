@@ -1,0 +1,8 @@
+**
+!gamecraft_bench/
+!gamecraft_bench/__init__.py
+!gamecraft_bench/config.py
+!gamecraft_bench/verifier/
+!gamecraft_bench/verifier/**
+**/__pycache__
+**/*.pyc
